@@ -107,6 +107,12 @@ class ManagerTests(unittest.TestCase):
         with self.assertRaises(ValueError): self.m.upload_engine(b'bad',b'<zones/>')
         self.assertEqual(self.m.engine_directory(),old)
         self.assertEqual(Manager(self.root/'state',self.root/'mirror',self.vendor,self.good).engine_directory(),old)
+    def test_orphan_is_not_rollback(self):
+        self.launch()
+        orphan=self.m.generations/'20991231T235959-abcd1234'
+        orphan.mkdir(); (orphan/'sample').write_text('unpublished')
+        self.assertFalse(self.m.snapshot()['rollback_available'])
+        with self.assertRaises(ValueError): self.m.rollback()
     def test_rollback(self):
         self.launch(); first=self.m.current()
         def second(stage,run): (stage/'sample').write_text('v2'); return 0

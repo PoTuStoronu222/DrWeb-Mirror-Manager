@@ -114,8 +114,10 @@ class Manager:
 
     def previous(self):
         current = self.current()
-        candidates = sorted((p for p in self.generations.iterdir() if p != current and GEN_NAME.fullmatch(p.name) and p.is_dir() and not p.is_symlink()), reverse=True)
-        return candidates[0] if current and candidates else None
+        name = self.read('previous.json').get('name')
+        if not current or not isinstance(name, str) or not GEN_NAME.fullmatch(name): return None
+        candidate = self.generations/name
+        return candidate if candidate != current and candidate.is_dir() and not candidate.is_symlink() else None
 
     def rollback(self):
         with self.lock:
@@ -129,6 +131,7 @@ class Manager:
             link = self.mirror/('.current-'+previous.name)
             link.unlink(missing_ok=True)
             link.symlink_to(Path('generations')/previous.name)
+            save(self.state/'previous.json', {'name': self.current().name})
             os.replace(link, self.mirror/'current')
             self.stats = stats
             self.status.update(result='rollback', message='Восстановлено другое сохранённое поколение. Расписание выключено.', code=None, last_success=None)
@@ -313,6 +316,7 @@ class Manager:
                 link = self.mirror/('.current-'+ident)
                 link.symlink_to(Path('generations')/ident)
                 with self.lock:
+                    save(self.state/'previous.json', {'name': old.name if old else None})
                     os.replace(link, self.mirror/'current')
                     self.stats = stats
                 result, message, success = 'ok', f'Загрузчик завершился без ошибок. Файлов: {count}.', now()

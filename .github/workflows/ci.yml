@@ -39,6 +39,13 @@ jobs:
           python -c 'import json; d=json.load(open("status.json")); assert d["result"]=="never" and d["ready"] is False and d["enabled"] is False'
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18095/api/status)" = 401
           test "$(curl -s -o /dev/null -w '%{http_code}' -u "admin:$password" -X POST http://127.0.0.1:18095/api/update)" = 403
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18095/healthz)" = 200
+          curl -fsS -u "admin:$password" http://127.0.0.1:18095/ > smoke-page.html
+          csrf=$(python -c "import re; print(re.search(r\"token='([^']+)'\",open('smoke-page.html').read()).group(1))")
+          printf 'test-fixture-only' > fixture.key
+          curl -fsS -u "admin:$password" -H "X-CSRF-Token: $csrf" -H 'X-Key-Name: agent.key' -H 'Content-Type: application/octet-stream' --data-binary @fixture.key http://127.0.0.1:18095/api/license > status.json
+          python -c 'import json; d=json.load(open("status.json")); assert d["license_present"] and d["license_status"]=="unchecked" and not d["enabled"]'
+          test "$(curl -s -o /dev/null -w '%{http_code}' -u "admin:$password" -H "X-CSRF-Token: $csrf" -H 'X-Key-Name: ../agent.key' -H 'Content-Type: application/octet-stream' --data-binary @fixture.key http://127.0.0.1:18095/api/license)" = 400
           docker exec smoke wine --version
           docker exec smoke sh -c 'mkdir -p /state/home && WINEPREFIX=/state/wine WINEARCH=win64 WINEDEBUG=-all timeout 120 xvfb-run -a wine cmd /c ver'
       - name: Save tested image as fallback
