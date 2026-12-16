@@ -1,0 +1,54 @@
+name: CI and container
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: drweb-mirror-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test-build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: PYTHONPATH=app python -m unittest discover -s tests -v
+      - run: docker build --platform linux/amd64 -t drweb-mirror:test .
+      - name: Smoke test container
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p smoke/{vendor,state,mirror}
+          password=$(python -c 'import secrets; print(secrets.token_urlsafe(32))')
+          printf '%s\n' "$password" > smoke/state/admin-password
+          sudo chown -R 10001:10001 smoke
+          docker run -d --name smoke --init --cap-drop ALL --security-opt no-new-privileges -p 127.0.0.1:18095:8095 -v "$PWD/smoke/state:/state" -v "$PWD/smoke/mirror:/mirror" -v "$PWD/smoke/vendor:/vendor:ro" drweb-mirror:test
+          trap 'docker logs smoke; docker rm -f smoke' EXIT
+          for i in {1..30}; do
+            if curl -fsS -u "admin:$password" http://127.0.0.1:18095/api/status > status.json; then break; fi
+            sleep 1
+          done
+          python -c 'import json; d=json.load(open("status.json")); assert d["result"]=="never" and d["ready"] is False and d["enabled"] is False'
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18095/api/status)" = 401
+          test "$(curl -s -o /dev/null -w '%{http_code}' -u "admin:$password" -X POST http://127.0.0.1:18095/api/update)" = 403
+          docker exec smoke wine --version
+      - name: Publish tested image
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          image=ghcr.io/potustoronu222/drweb-mirror-manager
+          echo "$GHCR_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker tag drweb-mirror:test "$image:sha-${{ github.sha }}"
+          docker tag drweb-mirror:test "$image:alpha"
+          docker push "$image:sha-${{ github.sha }}"
+          docker push "$image:alpha"
