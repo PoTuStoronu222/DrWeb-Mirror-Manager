@@ -51,6 +51,51 @@ class ManagerTests(unittest.TestCase):
     def test_missing_license_reported(self):
         self.m.configure(True,60); self.m.runner=lambda *_:13; self.launch()
         self.assertFalse(self.m.snapshot()['enabled']); self.assertIsNone(self.m.current())
+    def test_upload_and_replace_key(self):
+        self.m.configure(True,60)
+        self.m.upload_key('agent.key', b'first')
+        self.assertFalse(self.m.snapshot()['enabled'])
+        self.assertEqual(self.m.snapshot()['license_status'],'unchecked')
+        old=self.m.key_directory()
+        self.m.upload_key('drweb32.key',b'second')
+        self.assertEqual(self.m.key_files()[0].read_bytes(),b'second')
+        self.assertEqual(self.m.key_files()[0].stat().st_mode & 0o777,0o600)
+        self.assertFalse(old.exists())
+        self.assertTrue(self.m.ready())
+        self.assertEqual((self.vendor/'drweb32.key').read_bytes(),b'')
+        self.assertIn('license',next(x for x in self.m.command(self.root/'mirror',self.root/'state') if x.startswith('--key-dir=')))
+        restarted=Manager(self.root/'state',self.root/'mirror',self.vendor,self.good)
+        self.assertEqual(restarted.key_files()[0].read_bytes(),b'second')
+    def test_bad_key(self):
+        for name,data in [('../agent.key',b'x'),('a.exe',b'x'),('agent.key',b''),('agent.key',b'x'*1048577)]:
+            with self.assertRaises(ValueError): self.m.upload_key(name,data)
+    def test_key_while_running(self):
+        gate=threading.Event()
+        self.m.runner=lambda *a: (gate.wait(2),self.good(*a))[1]
+        self.m.start()
+        try:
+            with self.assertRaises(ValueError): self.m.upload_key('agent.key',b'x')
+        finally: gate.set(); self.wait()
+    def test_no_changes(self):
+        self.launch(); old=self.m.current()
+        self.m.runner=lambda *_:8; self.launch()
+        self.assertEqual(self.m.current(),old); self.assertEqual(self.m.snapshot()['result'],'ok')
+        self.assertEqual(self.m.snapshot()['files'],1)
+        self.assertEqual(len(self.m.history()),2)
+    def test_retry_once(self):
+        calls=[]
+        def run(*a):
+            calls.append(1)
+            return 6 if len(calls)==1 else self.good(*a)
+        self.m.runner=run; self.launch()
+        self.assertEqual(len(calls),2); self.assertEqual(self.m.snapshot()['result'],'ok')
+    def test_code8_without_mirror(self):
+        self.m.runner=lambda *_:8; self.launch()
+        self.assertEqual(self.m.snapshot()['result'],'error')
+    def test_schedule_persists(self):
+        self.m.configure(True,30,120)
+        m=Manager(self.root/'state',self.root/'mirror',self.vendor,self.good)
+        self.assertEqual(m.next_run,self.m.next_run); self.assertEqual(m.config['timeout'],120)
     def test_symlink(self):
         def run(stage,run): (stage/'bad').symlink_to(self.vendor/'drweb32.key'); return 0
         self.m.runner=run; self.launch(); self.assertIsNone(self.m.current())
