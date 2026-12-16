@@ -1,6 +1,8 @@
 import base64, fcntl, hmac, json, os, secrets, threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import urlsplit
+from tempfile import NamedTemporaryFile
 from manager import Manager, MAX_KEY, MAX_EXE, MAX_XML
 
 def main():
@@ -8,8 +10,9 @@ def main():
     lock = open('/state/manager.lock', 'a')
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     password = Path('/state/admin-password').read_text().strip()
-    if len(password) < 20: raise RuntimeError('admin-password must contain at least 20 characters')
+    if len(password) < 8: raise RuntimeError('admin-password must contain at least 8 characters')
     expected = ('Basic '+base64.b64encode(('admin:'+password).encode()).decode()).encode()
+    auth_lock = threading.Lock()
     csrf = secrets.token_urlsafe(32)
     manager = Manager('/state','/mirror','/vendor')
     threading.Thread(target=manager.scheduler, daemon=True).start()
@@ -27,13 +30,15 @@ def main():
             if hmac.compare_digest(self.headers.get('Authorization','').encode(), expected): return True
             self.send_response(401); self.send_header('WWW-Authenticate','Basic realm="Mirror Manager"'); self.send_header('Content-Length','0'); self.end_headers(); return False
         def do_GET(self):
-            if self.path == '/healthz': return self.reply(200, {'ok': True})
+            path = urlsplit(self.path).path
+            if path == '/healthz': return self.reply(200, {'ok': True})
             if not self.auth(): return
-            if self.path == '/': self.reply(200,page,'text/html; charset=utf-8')
-            elif self.path == '/api/status': self.reply(200, manager.snapshot())
-            elif self.path == '/api/history': self.reply(200, manager.history())
+            if path == '/': self.reply(200,page,'text/html; charset=utf-8')
+            elif path == '/api/status': self.reply(200, manager.snapshot())
+            elif path == '/api/history': self.reply(200, manager.history())
             else: self.reply(404,{'error':'Not found'})
         def do_POST(self):
+            nonlocal expected
             if not self.auth(): return
             if not hmac.compare_digest(self.headers.get('X-CSRF-Token',''), csrf): return self.reply(403,{'error':'Reload the page'})
             try:
@@ -55,6 +60,22 @@ def main():
                     return self.reply(200, manager.snapshot())
                 if not 0 <= size <= 4096: raise ValueError('Invalid request length')
                 body=json.loads(self.rfile.read(size) or b'{}')
+                if self.path == '/api/password':
+                    new = body.get('password')
+                    if not isinstance(new, str) or not 8 <= len(new) <= 128 or not new.isascii() or any(ord(c) < 33 or ord(c) > 126 for c in new):
+                        raise ValueError('Пароль: 8–128 печатных ASCII-символов без пробелов')
+                    with auth_lock:
+                        if not self.auth(): return
+                        temp = None
+                        try:
+                            with NamedTemporaryFile(mode='w', dir='/state', prefix='.password-', delete=False) as out:
+                                temp = Path(out.name)
+                                out.write(new+'\n'); out.flush(); os.fsync(out.fileno())
+                            os.replace(temp, '/state/admin-password')
+                        finally:
+                            if temp is not None: temp.unlink(missing_ok=True)
+                        expected = ('Basic '+base64.b64encode(('admin:'+new).encode()).decode()).encode()
+                    return self.reply(200, {'ok': True})
                 if self.path == '/api/update':
                     if not manager.start(): return self.reply(409,{'error':'Обновление уже выполняется'})
                 elif self.path == '/api/rollback': manager.rollback()

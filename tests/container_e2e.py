@@ -45,6 +45,7 @@ def run(expected):
 def file(expected):
     assert request('/base/fixture.vdb',base=MIRROR,authenticated=False)==expected
 connect()
+assert b'Dr.Web Mirror Manager' in request('/?utm_source=chatgpt.com')
 s=obj('/api/status')
 assert not s['ready'] and not s['published'],s
 request('/api/status',status=401,authenticated=False)
@@ -77,4 +78,13 @@ connect()
 after=obj('/api/status')
 assert after['ready'] and after['published'] and after['enabled'] and after['next_run']==before['next_run'],after
 file(b'fixture-final')
+old_auth=auth
+new_password='fixture-new-password-2026'
+assert obj('/api/password',{'password':new_password})['ok']
+request('/api/status',status=401)
+auth='Basic '+base64.b64encode(('admin:'+new_password).encode()).decode()
+assert obj('/api/status')['ready']
+subprocess.run(['docker','restart','smoke'],check=True,stdout=subprocess.DEVNULL)
+connect()
+assert obj('/api/status')['ready']
 print('E2E OK: empty install, upload EXE/XML/key, Wine updater, publication, failure, blocked key, no changes, rollback, private paths, restart persistence')
