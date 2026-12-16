@@ -36,7 +36,7 @@ jobs:
           sudo test ! -e "$root/App data/state/admin-password"
           sudo test ! -e "$root/App data/vendor"
           if sudo sh prepare.sh "$root/App data" "$root/Mirror data"; then exit 1; fi
-          sed -e 's|ghcr.io/potustoronu222/drweb-mirror-manager:alpha|drweb-mirror:test|' -e 's|pull_policy: always|pull_policy: never|' -e '/^  manager:$/a\    container_name: smoke' truenas.generated.yaml > smoke-compose.yaml
+          sudo sed -e 's|ghcr.io/potustoronu222/drweb-mirror-manager:alpha|drweb-mirror:test|' -e 's|pull_policy: always|pull_policy: never|' -e '/^  manager:$/a\    container_name: smoke' truenas.generated.yaml > smoke-compose.yaml
           docker compose -f smoke-compose.yaml config -q
           docker compose -f smoke-compose.yaml up -d --no-build
           docker inspect smoke --format '{{.HostConfig.ReadonlyRootfs}} {{.HostConfig.NanoCpus}} {{.HostConfig.Memory}} {{.HostConfig.MemorySwap}} {{.HostConfig.Privileged}}' | grep -Fx 'true 1000000000 2147483648 2147483648 false'
