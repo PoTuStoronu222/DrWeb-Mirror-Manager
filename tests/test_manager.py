@@ -46,6 +46,18 @@ class ManagerTests(unittest.TestCase):
         finally: gate.set(); self.wait()
         self.assertIsNone(self.m.snapshot()['progress'])
         self.assertEqual(self.m.snapshot()['files'],1)
+    def test_enable_after_verified_update(self):
+        self.assertFalse(self.m.snapshot()['enabled'])
+        self.m.runner=lambda *_:9
+        self.assertTrue(self.m.start(True)); self.wait()
+        self.assertFalse(self.m.snapshot()['enabled'])
+        self.m.runner=self.good
+        self.assertTrue(self.m.start(True)); self.wait()
+        self.assertTrue(self.m.snapshot()['enabled'])
+        self.assertEqual(self.m.snapshot()['license_status'],'accepted')
+        self.m.runner=lambda *_:12
+        self.assertTrue(self.m.start(True)); self.wait()
+        self.assertFalse(self.m.snapshot()['enabled'])
     def test_parallel(self):
         gate=threading.Event()
         def run(*a): gate.wait(2); return self.good(*a)

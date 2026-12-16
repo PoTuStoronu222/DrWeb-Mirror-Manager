@@ -90,7 +90,7 @@ def main():
                         expected = ('Basic '+base64.b64encode(('admin:'+new).encode()).decode()).encode()
                     return self.reply(200, {'ok': True})
                 if self.path == '/api/update':
-                    if not manager.start(): return self.reply(409,{'error':'Обновление уже выполняется'})
+                    if not manager.start(body.get('enable_after_success', False)): return self.reply(409,{'error':'Обновление уже выполняется'})
                 elif self.path == '/api/rollback': manager.rollback()
                 elif self.path == '/api/config': manager.configure(body['enabled'],body['interval'],body.get('timeout',60))
                 else: return self.reply(404,{'error':'Not found'})

@@ -32,6 +32,7 @@ class Manager:
         self.progress_lock = threading.Lock()
         self.phase = None
         self.started = None
+        self.enable_after_success = False
         self.stage = None
         self.progress_sample = None
         self.progress_sample_at = 0
@@ -260,7 +261,8 @@ class Manager:
             self.config = {'enabled': enabled, 'interval': interval, 'timeout': timeout}
             self.schedule_next()
 
-    def start(self):
+    def start(self, enable_after_success=False):
+        if type(enable_after_success) is not bool: raise ValueError('Некорректный режим расписания')
         with self.lock:
             if self.running: return False
             if not self.ready(): raise ValueError('Загрузите оригинальные файлы Dr.Web и один действующий ключ')
@@ -268,6 +270,7 @@ class Manager:
             self.status.update(result='running', message='Выполняется обновление', last_attempt=now(), code=None, duration=None)
             save(self.state/'status.json', self.status)
             self.started = time.monotonic()
+            self.enable_after_success = enable_after_success
             self.phase = 'prepare'
             self.stage = None
             self.progress_sample = None
@@ -390,6 +393,9 @@ class Manager:
                     self.status['last_success'] = success
                     if code == 0: self.status['license_status'] = 'accepted'
                 elif code in (12, 13): self.status['license_status'] = 'rejected'
+                if success and self.enable_after_success and self.status.get('license_status') == 'accepted':
+                    self.config['enabled'] = True
+                self.enable_after_success = False
                 self.running = False
                 self.phase = None
                 self.started = None
