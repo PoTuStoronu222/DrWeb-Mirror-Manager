@@ -29,6 +29,23 @@ class ManagerTests(unittest.TestCase):
         self.m.configure(True,60); self.m.runner=lambda *_:12; self.launch(); self.assertFalse(self.m.snapshot()['enabled']); self.assertIsNone(self.m.current())
     def test_empty(self):
         self.m.runner=lambda *_:0; self.launch(); self.assertEqual(self.m.snapshot()['result'],'error'); self.assertIsNone(self.m.current())
+    def test_live_progress(self):
+        gate=threading.Event(); entered=threading.Event()
+        def run(stage,run_dir):
+            (stage/'sample').write_bytes(b'12345'); entered.set(); gate.wait(3); return 0
+        self.m.runner=run
+        self.assertIsNone(self.m.snapshot()['progress'])
+        self.m.start()
+        try:
+            self.assertTrue(entered.wait(2))
+            with self.m.lock: self.m.progress_sample_at=-5
+            p=self.m.snapshot()['progress']
+            self.assertEqual(p['phase'],'download'); self.assertGreaterEqual(p['elapsed'],0)
+            self.assertEqual(p['stage'],{'files':1,'bytes':5})
+            self.assertEqual(self.m.snapshot()['files'],0)
+        finally: gate.set(); self.wait()
+        self.assertIsNone(self.m.snapshot()['progress'])
+        self.assertEqual(self.m.snapshot()['files'],1)
     def test_parallel(self):
         gate=threading.Event()
         def run(*a): gate.wait(2); return self.good(*a)

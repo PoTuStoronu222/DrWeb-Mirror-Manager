@@ -29,6 +29,12 @@ class Manager:
         self.generations = self.storage.generations
         self.lock = threading.RLock()
         self.running = False
+        self.progress_lock = threading.Lock()
+        self.phase = None
+        self.started = None
+        self.stage = None
+        self.progress_sample = None
+        self.progress_sample_at = 0
         self.runner = runner or self.run_vendor
         self.licenses = self.state/'license'
         self.licenses.mkdir(mode=0o700, exist_ok=True)
@@ -212,14 +218,39 @@ class Manager:
     def current(self):
         return self.storage.current()
 
+    def set_phase(self, phase):
+        with self.lock:
+            self.phase = phase
+
+    def live_progress(self):
+        # Sample only while running, at most once per five seconds, outside the manager lock.
+        with self.lock:
+            stage = self.stage if self.running else None
+        if stage is not None and self.progress_lock.acquire(blocking=False):
+            try:
+                with self.lock:
+                    due = self.stage == stage and time.monotonic() - self.progress_sample_at >= 5
+                if due:
+                    try: sample = self.measure(stage)
+                    except OSError: sample = None  # The updater may rename files during enumeration.
+                    with self.lock:
+                        if self.stage == stage and self.running:
+                            self.progress_sample = sample
+                            self.progress_sample_at = time.monotonic()
+            finally: self.progress_lock.release()
+        with self.lock:
+            if not self.running: return None
+            return {'phase': self.phase, 'elapsed': int(time.monotonic()-self.started), 'stage': self.progress_sample}
+
     def snapshot(self):
+        progress = self.live_progress()
         with self.lock:
             try: key_present = len(self.key_files()) == 1
             except (OSError, RuntimeError): key_present = False
             return {**self.status, **self.config, **self.stats, 'free_bytes': shutil.disk_usage(self.mirror).free,
                     'storage_path': os.environ.get('MIRROR_HOST_PATH', '') or '/mirror', 'storage_total_bytes': shutil.disk_usage(self.mirror).total,
                     'engine_ready': self.engine_ready(), 'rollback_available': self.previous() is not None, 'license_present': key_present, 'license_status': self.status.get('license_status', 'unchecked') if key_present else 'missing',
-                    'running': self.running, 'ready': self.ready(), 'next_run': datetime.fromtimestamp(self.next_run, timezone.utc).isoformat(timespec='seconds') if self.config['enabled'] else None, 'published': self.current() is not None}
+                    'progress': progress if self.running else None, 'running': self.running, 'ready': self.ready(), 'next_run': datetime.fromtimestamp(self.next_run, timezone.utc).isoformat(timespec='seconds') if self.config['enabled'] else None, 'published': self.current() is not None}
 
     def configure(self, enabled, interval, timeout=60):
         if type(enabled) is not bool or type(interval) is not int or not 15 <= interval <= 1440: raise ValueError('Интервал: 15–1440 минут')
@@ -236,6 +267,11 @@ class Manager:
             if shutil.disk_usage(self.mirror).free < self.stats['bytes'] + RESERVE: raise ValueError('Недостаточно места для временного зеркала')
             self.status.update(result='running', message='Выполняется обновление', last_attempt=now(), code=None, duration=None)
             save(self.state/'status.json', self.status)
+            self.started = time.monotonic()
+            self.phase = 'prepare'
+            self.stage = None
+            self.progress_sample = None
+            self.progress_sample_at = -5
             self.running = True
             threading.Thread(target=self.update, daemon=True).start()
             return True
@@ -292,21 +328,27 @@ class Manager:
         code = None; result = 'error'; message = 'Ошибка выполнения; см. закрытый журнал на сервере.'; success = None
         try:
             run_dir.mkdir(parents=True); stage.mkdir()
+            with self.lock: self.stage = stage
             old = self.current()
             if old:
+                self.set_phase('copy')
                 subprocess.run(['cp','-a','--reflink=auto',str(old)+'/.',str(stage)], check=True)
+            self.set_phase('download')
             code = self.runner(stage, run_dir)
             if code == 6:
                 # Official return code requests a restart. Retry at most once.
+                self.set_phase('retry')
                 retry_dir = run_dir/'retry'
                 retry_dir.mkdir()
                 code = self.runner(stage, retry_dir)
+            self.set_phase('validate')
             if code == 8 and old:
                 self.validate(old)
                 result, message, success = 'ok', 'Обновления не требуются; зеркало не изменено.', now()
             elif code == 0:
                 count = self.validate(stage)
                 stats = self.measure(stage)
+                self.set_phase('publish')
                 with self.lock:
                     self.storage.publish(stage)
                     self.stats = stats
@@ -335,6 +377,8 @@ class Manager:
                 try: (run_dir/'manager-error.log').write_text(repr(exc))
                 except OSError: pass
         finally:
+            self.set_phase('cleanup')
+            with self.lock: self.stage = None
             if stage.exists(): shutil.rmtree(stage, ignore_errors=True)
             try:
                 runs = sorted((p for p in (self.state/'runs').iterdir() if re.fullmatch(r'\d{8}T\d{6}-[0-9a-f]{8}',p.name) and p.is_dir() and not p.is_symlink()), reverse=True)
@@ -347,6 +391,9 @@ class Manager:
                     if code == 0: self.status['license_status'] = 'accepted'
                 elif code in (12, 13): self.status['license_status'] = 'rejected'
                 self.running = False
+                self.phase = None
+                self.started = None
+                self.progress_sample = None
                 self.schedule_next()
                 save(self.state/'status.json', self.status)
                 if run_dir.is_dir():
