@@ -1,0 +1,39 @@
+name: README screenshots
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'app/index.html'
+      - 'tests/capture_screenshots.py'
+      - '.github/workflows/screenshots.yml'
+permissions:
+  contents: write
+concurrency:
+  group: readme-screenshots
+  cancel-in-progress: true
+jobs:
+  capture:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install playwright==1.51.0
+      - run: python -m playwright install --with-deps chromium
+      - run: python tests/capture_screenshots.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: readme-screenshots
+          path: docs/screenshots/
+      - name: Publish screenshots
+        if: github.ref == 'refs/heads/main'
+        run: |
+          set -euo pipefail
+          git add docs/screenshots
+          if git diff --cached --quiet; then exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "docs: refresh browser screenshots"
+          git push origin HEAD:main
