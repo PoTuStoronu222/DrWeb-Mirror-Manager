@@ -1,0 +1,13 @@
+*.key
+*.exe
+*.dll
+*.xml
+*.log
+*.zip
+__pycache__/
+.pytest_cache/
+.env
+vendor/
+state/
+mirror/
+truenas.generated.yaml
