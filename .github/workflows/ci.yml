@@ -59,6 +59,36 @@ jobs:
           docker exec smoke wine --version
           docker exec smoke sh -c 'mkdir -p /state/home && WINEPREFIX=/state/wine WINEARCH=win64 WINEDEBUG=-all timeout 120 xvfb-run -a wine cmd /c ver'
           SMOKE_PASSWORD="$password" python tests/container_e2e.py
+      - name: Smoke test simple one-service YAML
+        shell: bash
+        run: |
+          set -euo pipefail
+          root=$(sudo mktemp -d /mnt/drweb-simple.XXXXXXXX)
+          sudo install -d -m 0700 -o 10001 -g 10001 "$root/Dr.Web Update Mirror"
+          password=$(python -c 'import secrets; print(secrets.token_urlsafe(24))')
+          sed -e "s|/mnt/POOL/Office/Dr.Web Update Mirror|$root/Dr.Web Update Mirror|g" -e 's|ghcr.io/potustoronu222/drweb-mirror-manager:alpha|drweb-mirror:test|' -e 's|pull_policy: always|pull_policy: never|' -e '/^  manager:$/a\    container_name: smoke' -e "s|INITIAL_ADMIN_PASSWORD: \"\"|INITIAL_ADMIN_PASSWORD: \"$password\"|" truenas-simple.yaml > simple-compose.yaml
+          compose=(docker compose -p drweb-simple-ci -f simple-compose.yaml)
+          "${compose[@]}" config -q
+          test "$("${compose[@]}" config --services)" = manager
+          trap '"${compose[@]}" down -v' EXIT
+          "${compose[@]}" up -d --no-build
+          for i in {1..30}; do
+            if curl -fsS -u "admin:$password" http://127.0.0.1:18095/api/status > simple-status.json; then break; fi
+            sleep 1
+          done
+          python -c 'import json; d=json.load(open("simple-status.json")); assert not d["ready"] and not d["published"]'
+          docker exec smoke sh -c 'test "$(id -u)" = 10001 && test "$(stat -c %u:%a /state)" = 10001:700 && test "$(stat -c %a /state/admin-password)" = 600'
+          SMOKE_PASSWORD="$password" python tests/container_e2e.py
+          "${compose[@]}" down
+          "${compose[@]}" up -d --no-build
+          for i in {1..30}; do
+            if curl -fsS -u admin:fixture-new-password-2026 http://127.0.0.1:18095/api/status > simple-status.json; then break; fi
+            sleep 1
+          done
+          python -c 'import json; d=json.load(open("simple-status.json")); assert d["ready"] and d["published"]'
+          "${compose[@]}" down -v
+          sudo test -f "$root/Dr.Web Update Mirror/base/fixture.vdb"
+          sudo grep -Fx fixture-final "$root/Dr.Web Update Mirror/base/fixture.vdb"
       - name: Save tested image as fallback
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         run: |

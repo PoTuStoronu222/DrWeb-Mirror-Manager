@@ -1,0 +1,38 @@
+services:
+  manager:
+    image: ghcr.io/potustoronu222/drweb-mirror-manager:alpha
+    pull_policy: always
+    platform: linux/amd64
+    init: true
+    restart: unless-stopped
+    user: '10001:10001'
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    read_only: true
+    environment:
+      MIRROR_HOST_PATH: "/mnt/POOL/Office/Dr.Web Update Mirror"
+      INITIAL_ADMIN_PASSWORD: "" # Optional: set your own password before first start
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=256m,mode=1777
+    ports:
+      - '127.0.0.1:18095:8095'
+      - '127.0.0.1:18096:8096'
+    volumes:
+      - state:/state
+      - type: bind
+        source: "/mnt/POOL/Office/Dr.Web Update Mirror"
+        target: /mirror
+        bind:
+          create_host_path: false
+    cpus: 1.0
+    mem_limit: 2g
+    memswap_limit: 2g
+    pids_limit: 256
+    logging:
+      driver: local
+      options:
+        max-size: '10m'
+        max-file: '3'
+
+volumes:
+  state:
