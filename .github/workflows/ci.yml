@@ -31,15 +31,23 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p smoke/{vendor,state,mirror}
-          password=$(python -c 'import secrets; print(secrets.token_urlsafe(32))')
-          printf '%s\n' "$password" > smoke/state/admin-password
-          sudo chown -R 10001:10001 smoke
-          sed -e "s|/mnt/POOL/drweb-mirror|$PWD/smoke|g" -e 's|ghcr.io/potustoronu222/drweb-mirror-manager:alpha|drweb-mirror:test|' -e 's|pull_policy: always|pull_policy: never|' -e '/^  manager:$/a\    container_name: smoke' truenas.yaml > smoke-compose.yaml
+          root=$(sudo mktemp -d /mnt/drweb-ci.XXXXXXXX)
+          sudo sh prepare.sh "$root/App data" "$root/Mirror data"
+          sudo test ! -e "$root/App data/state/admin-password"
+          sudo test ! -e "$root/App data/vendor"
+          if sudo sh prepare.sh "$root/App data" "$root/Mirror data"; then exit 1; fi
+          sed -e 's|ghcr.io/potustoronu222/drweb-mirror-manager:alpha|drweb-mirror:test|' -e 's|pull_policy: always|pull_policy: never|' -e '/^  manager:$/a\    container_name: smoke' truenas.generated.yaml > smoke-compose.yaml
           docker compose -f smoke-compose.yaml config -q
           docker compose -f smoke-compose.yaml up -d --no-build
           docker inspect smoke --format '{{.HostConfig.ReadonlyRootfs}} {{.HostConfig.NanoCpus}} {{.HostConfig.Memory}} {{.HostConfig.MemorySwap}} {{.HostConfig.Privileged}}' | grep -Fx 'true 1000000000 2147483648 2147483648 false'
           trap 'docker logs smoke; docker rm -f smoke' EXIT
+          for i in {1..30}; do
+            if sudo test -s "$root/App data/state/admin-password"; then break; fi
+            sleep 1
+          done
+          password=$(sudo cat "$root/App data/state/admin-password")
+          test "$(sudo stat -c '%a' "$root/App data/state/admin-password")" = 600
+          docker exec smoke test ! -e /vendor
           for i in {1..30}; do
             if curl -fsS -u "admin:$password" http://127.0.0.1:18095/api/status > status.json; then break; fi
             sleep 1

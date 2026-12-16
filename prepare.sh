@@ -1,27 +1,59 @@
 #!/bin/sh
+# Optional helper: prepare new private directories, not ZFS datasets or ACLs.
 set -eu
-fail() { printf '%s\n' "$*" >&2; exit 2; }
-[ "$#" -eq 1 ] || fail 'Usage: sudo sh prepare.sh /mnt/POOL/drweb-mirror'
-ROOT=$1
-case "$ROOT" in /mnt/*/drweb-mirror) ;; *) fail 'Use a dedicated /mnt/POOL/drweb-mirror dataset';; esac
-case "$ROOT" in *[!a-zA-Z0-9_./-]*|*/../*|*/./*|*//*) fail 'Unsupported path';; esac
-[ "$(id -u)" = 0 ] || fail 'Run as root'
-[ -f truenas.yaml ] || fail 'Run from the directory containing truenas.yaml'
-[ ! -e truenas.generated.yaml ] && [ ! -L truenas.generated.yaml ] || fail 'Output already exists; refusing overwrite'
-[ -d "$ROOT" ] && [ "$(realpath -e "$ROOT")" = "$ROOT" ] || fail 'Create the dedicated dataset in TrueNAS first; symlinks are not allowed'
-command -v zfs >/dev/null || fail 'ZFS required'
-DATASET=$(zfs list -H -t filesystem -o name,mountpoint | awk -F '\t' -v p="$ROOT" '$2 == p {print $1}')
-[ -n "$DATASET" ] || fail 'The path must be a dedicated ZFS dataset, not an ordinary directory'
-[ "$(zfs get -H -o value mounted "$DATASET")" = yes ] || fail 'Dataset is not mounted'
-QUOTA=$(zfs get -Hp -o value quota "$DATASET")
-case "$QUOTA" in ''|*[!0-9]*) fail 'Set a finite dataset quota including descendants in TrueNAS';; esac
-[ "$QUOTA" -gt 0 ] || fail 'Set a finite dataset quota including descendants in TrueNAS'
-[ -z "$(find "$ROOT" -mindepth 1 -maxdepth 1 ! -name .zfs -print -quit)" ] || fail 'Dataset must be empty; existing data will not be modified'
-[ "$(zfs list -H -r -t filesystem -o name "$DATASET" | wc -l)" -eq 1 ] || fail 'No child datasets are allowed'
-umask 077
-install -d -m 0700 -o 10001 -g 10001 "$ROOT/vendor" "$ROOT/state" "$ROOT/mirror"
-python3 -c 'import secrets; print(secrets.token_urlsafe(32))' > "$ROOT/state/admin-password"
-chown 10001:10001 "$ROOT/state/admin-password"
-chmod 0600 "$ROOT/state/admin-password"
-(set -C; sed "s|/mnt/POOL/drweb-mirror|$ROOT|g" truenas.yaml > truenas.generated.yaml)
-printf '%s\n' 'Prepared dedicated quota-limited dataset. Install via TrueNAS Apps. No existing dataset properties were changed.'
+[ "$(id -u)" = 0 ] || { echo 'Run as root' >&2; exit 2; }
+exec python3 - "$@" <<'PY'
+import json, os, sys
+from pathlib import Path
+
+def fail(message):
+    raise SystemExit(message)
+
+if len(sys.argv) not in (2,3):
+    fail('Usage: sudo sh prepare.sh "/mnt/POOL/your-app-folder" ["/mnt/POOL/your-mirror-folder"]')
+template=Path('truenas.yaml')
+output=Path('truenas.generated.yaml')
+if not template.is_file() or output.exists() or output.is_symlink():
+    fail('Run beside truenas.yaml in a directory without truenas.generated.yaml')
+
+def path_arg(value):
+    p=Path(value)
+    if not p.is_absolute() or len(p.parts)<4 or p.parts[1]!='mnt' or str(p)!=value.rstrip('/') or p.resolve()!=p:
+        fail('Use a dedicated absolute path below /mnt/POOL, without symlinks or traversal')
+    return p
+
+def empty_or_missing(p):
+    if p.exists():
+        if not p.is_dir() or any(x.name!='.zfs' for x in p.iterdir()):
+            fail('Directory must be empty: '+str(p))
+    elif not p.parent.is_dir():
+        fail('Parent directory must exist: '+str(p.parent))
+
+root=path_arg(sys.argv[1])
+state=root/'state'
+mirror=path_arg(sys.argv[2]) if len(sys.argv)==3 else root/'mirror'
+if mirror==root or root.is_relative_to(mirror) or (mirror.is_relative_to(root) and mirror!=root/'mirror'):
+    fail('State and mirror must be separate, non-overlapping directories')
+empty_or_missing(root)
+if mirror!=root/'mirror':
+    empty_or_missing(mirror)
+    if mirror.exists() and (mirror.stat().st_uid!=10001 or not mirror.stat().st_mode & 0o200):
+        fail('Existing mirror must be writable by UID 10001; set permissions in TrueNAS or choose a new folder')
+if state.exists() or state.is_symlink() or mirror.is_symlink():
+    fail('Refusing to overwrite existing app state or symlink')
+text=template.read_text()
+for old,new in (('/mnt/POOL/drweb-mirror/state',state),('/mnt/POOL/drweb-mirror/mirror',mirror)):
+    # Template values are quoted strings; encode paths safely for YAML.
+    literal=json.dumps(old)
+    if literal not in text: fail('Unexpected YAML template')
+    text=text.replace(literal,json.dumps(str(new),ensure_ascii=False))
+os.umask(0o077)
+if not root.exists(): root.mkdir(mode=0o700); os.chown(root,10001,10001)
+for p in (state,mirror):
+    if not p.exists():
+        p.mkdir(mode=0o700)
+        os.chown(p,10001,10001)
+with output.open('x') as out: out.write(text)
+print('Prepared new private directories and truenas.generated.yaml. No existing permissions or ZFS properties changed.')
+print('A random admin password is created in state/admin-password on first startup.')
+PY

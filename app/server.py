@@ -9,7 +9,16 @@ def main():
     os.umask(0o077)
     lock = open('/state/manager.lock', 'a')
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    password = Path('/state/admin-password').read_text().strip()
+    password_path = Path('/state/admin-password')
+    if not password_path.exists():
+        if password_path.is_symlink(): raise RuntimeError('invalid admin-password path')
+        # Generate only on a fresh install; never reset an existing password.
+        fd = os.open(password_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, 'w') as out:
+            out.write(secrets.token_urlsafe(24)+'\n'); out.flush(); os.fsync(out.fileno())
+    if password_path.is_symlink() or not password_path.is_file():
+        raise RuntimeError('invalid admin-password path')
+    password = password_path.read_text().strip()
     if len(password) < 8: raise RuntimeError('admin-password must contain at least 8 characters')
     expected = ('Basic '+base64.b64encode(('admin:'+password).encode()).decode()).encode()
     auth_lock = threading.Lock()
