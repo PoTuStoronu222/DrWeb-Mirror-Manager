@@ -11,11 +11,10 @@ class DistributionTests(unittest.TestCase):
         self.tmp=tempfile.TemporaryDirectory()
         root=Path(self.tmp.name)
         self.m=Manager(root/'state',root/'mirror',root/'vendor')
-        target=self.m.generations/'20261216T000000-12345678'
+        target=self.m.mirror/'base'
         target.mkdir(); (target/'test.bin').write_bytes(b'example')
         (target/'secret.key').write_bytes(b'not for distribution')
         (target/'link').symlink_to(target/'secret.key')
-        (self.m.mirror/'current').symlink_to(Path('generations')/target.name)
         self.http=ThreadingHTTPServer(('127.0.0.1',0),mirror_handler(self.m))
         self.thread=threading.Thread(target=self.http.serve_forever,daemon=True); self.thread.start()
         self.url='http://127.0.0.1:'+str(self.http.server_port)

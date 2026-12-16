@@ -9,7 +9,7 @@ MAX_XML = 2 * 1024 * 1024
 RESERVE = 512 * 1024 * 1024
 from pathlib import Path
 from datetime import datetime, timezone
-from exporter import ExportDestination
+from storage import MirrorStorage
 
 def now():
     return datetime.now(timezone.utc).isoformat(timespec='seconds')
@@ -22,21 +22,14 @@ def save(path, data):
     os.replace(temp, path)
 
 class Manager:
-    def __init__(self, state, mirror, vendor, runner=None, export_root=None):
+    def __init__(self, state, mirror, vendor, runner=None):
         self.state, self.mirror, self.vendor = map(Path, (state, mirror, vendor))
         self.state.mkdir(parents=True, exist_ok=True)
-        self.mirror.mkdir(parents=True, exist_ok=True)
-        self.generations = self.mirror / 'generations'
-        self.generations.mkdir(exist_ok=True)
+        self.storage = MirrorStorage(self.mirror, self.state)
+        self.generations = self.storage.generations
         self.lock = threading.RLock()
         self.running = False
         self.runner = runner or self.run_vendor
-        self.exporter = ExportDestination(export_root)
-        self.export_state = {'enabled': False, 'result': 'never', 'message': 'Не подключено', 'generation': None, 'last_success': None}
-        self.export_state.update(self.read('export.json'))
-        if self.export_state['result'] == 'running':
-            self.export_state.update(result='error', message='Публикация прервана; повторите копирование')
-            save(self.state/'export.json', self.export_state)
         self.licenses = self.state/'license'
         self.licenses.mkdir(mode=0o700, exist_ok=True)
         self.engines = self.state/'engine'
@@ -50,11 +43,14 @@ class Manager:
             save(self.state/'status.json', self.status)
         self.next_run = self.config.get('next_run', time.time() + self.config['interval']*60)
         self.stats = self.measure(self.current())
+        if self.current() is None and self.status.get('last_success'):
+            self.status.update(result='never', last_success=None, code=None, message='Выбрано пустое хранилище; запустите обновление.')
+            self.config['enabled'] = False
+            self.schedule_next()
+            save(self.state/'status.json', self.status)
         for path in self.generations.iterdir():
             if path.name.startswith('.') and GEN_NAME.fullmatch(path.name[1:]) and path.is_dir() and not path.is_symlink():
                 shutil.rmtree(path)
-        for path in self.mirror.glob('.current-*'):
-            if path.is_symlink() and GEN_NAME.fullmatch(path.name[9:]): path.unlink()
 
     def schedule_next(self):
         self.next_run = time.time() + self.config['interval']*60
@@ -121,48 +117,8 @@ class Manager:
                 if path != target and re.fullmatch(r'[0-9a-f]{32}', path.name) and path.is_dir() and not path.is_symlink():
                     shutil.rmtree(path, ignore_errors=True)
 
-    def export_settings(self, enabled):
-        if type(enabled) is not bool: raise ValueError('Некорректный выбор хранилища')
-        with self.lock:
-            if self.running: raise ValueError('Дождитесь окончания операции')
-            if enabled:
-                self.exporter.check(initialize=True)
-            self.export_state['enabled'] = enabled
-            save(self.state/'export.json', self.export_state)
-
-    def publish_export(self):
-        # Called only by the active worker, while other mutations are blocked.
-        try:
-            source = self.current()
-            if source is None: raise ValueError('Сначала скачайте базы')
-            self.validate(source)
-            self.export_state.update(result='running', message='Копирование баз во внешнюю папку')
-            save(self.state/'export.json', self.export_state)
-            self.exporter.publish(source, self.measure(source)['bytes'])
-            self.export_state.update(result='ok', message='Внешняя копия опубликована', generation=source.name, last_success=now())
-        except (OSError, ValueError, RuntimeError) as exc:
-            self.export_state.update(result='error', message=str(exc) if isinstance(exc, ValueError) else 'Не удалось опубликовать копию; проверьте права и место')
-        finally:
-            save(self.state/'export.json', self.export_state)
-
-    def start_export(self):
-        with self.lock:
-            if self.running: raise ValueError('Дождитесь окончания операции')
-            if not self.export_state['enabled']: raise ValueError('Сначала выберите внешнюю папку')
-            if not self.current(): raise ValueError('Сначала скачайте базы')
-            self.running = True
-            def worker():
-                try: self.publish_export()
-                finally:
-                    with self.lock: self.running = False
-            threading.Thread(target=worker, daemon=True).start()
-
     def previous(self):
-        current = self.current()
-        name = self.read('previous.json').get('name')
-        if not current or not isinstance(name, str) or not GEN_NAME.fullmatch(name): return None
-        candidate = self.generations/name
-        return candidate if candidate != current and candidate.is_dir() and not candidate.is_symlink() else None
+        return self.storage.previous()
 
     def rollback(self):
         with self.lock:
@@ -173,16 +129,10 @@ class Manager:
             stats = self.measure(previous)
             self.config['enabled'] = False
             self.schedule_next()
-            link = self.mirror/('.current-'+previous.name)
-            link.unlink(missing_ok=True)
-            link.symlink_to(Path('generations')/previous.name)
-            save(self.state/'previous.json', {'name': self.current().name})
-            os.replace(link, self.mirror/'current')
+            self.storage.publish(previous)
             self.stats = stats
             self.status.update(result='rollback', message='Восстановлено другое сохранённое поколение. Расписание выключено.', code=None, last_success=None)
             save(self.state/'status.json', self.status)
-            if self.export_state['enabled']:
-                self.start_export()
 
     def key_directory(self):
         active = self.licenses/'current'
@@ -260,22 +210,16 @@ class Manager:
             return False
 
     def current(self):
-        p = self.mirror/'current'
-        if not p.is_symlink():
-            if p.exists(): raise RuntimeError('current must be a managed symlink')
-            return None
-        target = p.resolve(strict=True)
-        if target.parent != self.generations.resolve() or not target.is_dir() or target.name.startswith('.'): raise RuntimeError('invalid current target')
-        return target
+        return self.storage.current()
 
     def snapshot(self):
         with self.lock:
             try: key_present = len(self.key_files()) == 1
             except (OSError, RuntimeError): key_present = False
             return {**self.status, **self.config, **self.stats, 'free_bytes': shutil.disk_usage(self.mirror).free,
-                    'export': {**self.export_state, 'available': self.exporter.available(), 'current': bool(self.current() and self.export_state['generation']==self.current().name)},
+                    'storage_path': os.environ.get('MIRROR_HOST_PATH', '') or '/mirror', 'storage_total_bytes': shutil.disk_usage(self.mirror).total,
                     'engine_ready': self.engine_ready(), 'rollback_available': self.previous() is not None, 'license_present': key_present, 'license_status': self.status.get('license_status', 'unchecked') if key_present else 'missing',
-                    'running': self.running, 'ready': self.ready(), 'next_run': datetime.fromtimestamp(self.next_run, timezone.utc).isoformat(timespec='seconds') if self.config['enabled'] else None, 'published': (self.mirror/'current').is_symlink()}
+                    'running': self.running, 'ready': self.ready(), 'next_run': datetime.fromtimestamp(self.next_run, timezone.utc).isoformat(timespec='seconds') if self.config['enabled'] else None, 'published': self.current() is not None}
 
     def configure(self, enabled, interval, timeout=60):
         if type(enabled) is not bool or type(interval) is not int or not 15 <= interval <= 1440: raise ValueError('Интервал: 15–1440 минут')
@@ -344,7 +288,6 @@ class Manager:
         start = time.monotonic()
         ident = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S')+'-'+uuid.uuid4().hex[:8]
         stage = self.generations/('.'+ident)
-        final = self.generations/ident
         run_dir = self.state/'runs'/ident
         code = None; result = 'error'; message = 'Ошибка выполнения; см. закрытый журнал на сервере.'; success = None
         try:
@@ -364,17 +307,13 @@ class Manager:
             elif code == 0:
                 count = self.validate(stage)
                 stats = self.measure(stage)
-                stage.rename(final)
-                link = self.mirror/('.current-'+ident)
-                link.symlink_to(Path('generations')/ident)
                 with self.lock:
-                    save(self.state/'previous.json', {'name': old.name if old else None})
-                    os.replace(link, self.mirror/'current')
+                    self.storage.publish(stage)
                     self.stats = stats
                 result, message, success = 'ok', f'Загрузчик завершился без ошибок. Файлов: {count}.', now()
                 try:
                     for p in self.generations.iterdir():
-                        if p not in (final, old) and re.fullmatch(r'\d{8}T\d{6}-[0-9a-f]{8}', p.name) and p.is_dir() and not p.is_symlink():
+                        if p != self.previous() and re.fullmatch(r'\d{8}T\d{6}-[0-9a-f]{8}', p.name) and p.is_dir() and not p.is_symlink():
                             shutil.rmtree(p)
                 except OSError as exc:
                     try: (run_dir/'retention-warning.log').write_text(repr(exc))
@@ -391,9 +330,6 @@ class Manager:
                            9: 'Ошибка соединения с сервером', 10: 'Нет данных о ревизии',
                            11: 'Пустой список зон', 16: 'Нет информации о лицензии'}
                 message = f'Dr.Web: {reasons.get(code, "Неизвестный результат")} ({code}). Рабочее зеркало не изменено.'
-            if success and self.export_state['enabled']:
-                try: self.publish_export()
-                except OSError: pass
         except Exception as exc:
             if run_dir.is_dir():
                 try: (run_dir/'manager-error.log').write_text(repr(exc))

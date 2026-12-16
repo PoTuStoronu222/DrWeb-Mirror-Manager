@@ -24,7 +24,7 @@ class ManagerTests(unittest.TestCase):
     def test_incremental(self):
         self.launch(); old=self.m.current()
         def good(stage,run): self.assertEqual((stage/'sample').read_text(),'v1'); (stage/'sample').write_text('v2'); return 0
-        self.m.runner=good; self.launch(); self.assertNotEqual(self.m.current(),old); self.assertEqual((old/'sample').read_text(),'v1')
+        self.m.runner=good; self.launch(); self.assertEqual(self.m.current(),old); self.assertEqual((self.m.previous()/'sample').read_text(),'v1'); self.assertEqual((old/'sample').read_text(),'v2')
     def test_blocked(self):
         self.m.configure(True,60); self.m.runner=lambda *_:12; self.launch(); self.assertFalse(self.m.snapshot()['enabled']); self.assertIsNone(self.m.current())
     def test_empty(self):
@@ -120,9 +120,36 @@ class ManagerTests(unittest.TestCase):
         self.m.configure(True,30)
         self.m.rollback()
         self.assertEqual(self.m.current(),first)
+        self.assertEqual((self.m.current()/'sample').read_text(),'v1')
         self.assertFalse(self.m.snapshot()['enabled'])
         self.assertEqual(self.m.snapshot()['result'],'rollback')
         self.assertIsNone(self.m.snapshot()['last_success'])
+    def test_legacy_migration(self):
+        from manager import save
+        root=self.root/'legacy'; gens=root/'generations'; gens.mkdir(parents=True)
+        a=gens/'20261216T000000-12345678'; a.mkdir(); (a/'sample').write_text('legacy')
+        b=gens/'20261215T000000-12345678'; b.mkdir(); (b/'sample').write_text('older')
+        (root/'current').symlink_to(Path('generations')/a.name)
+        save(self.root/'state'/'previous.json',{'name':b.name})
+        m=Manager(self.root/'state',root,self.vendor,self.good)
+        self.assertEqual(m.current(),root/'base')
+        self.assertFalse(a.exists()); self.assertFalse((root/'current').is_symlink())
+        self.assertEqual((m.current()/'sample').read_text(),'legacy')
+        self.assertEqual(m.previous(),b)
+        self.assertEqual(Manager(self.root/'state',root,self.vendor,self.good).current(),root/'base')
+    def test_unknown_folder_untouched(self):
+        root=self.root/'unknown'; root.mkdir(); (root/'existing').write_text('keep')
+        with self.assertRaises(RuntimeError): Manager(self.root/'state',root,self.vendor,self.good)
+        self.assertEqual(list(root.iterdir()),[root/'existing'])
+        self.assertEqual((root/'existing').read_text(),'keep')
+    def test_interrupted_publish(self):
+        self.launch()
+        backup=self.m.generations/'20261216T000000-12345678'
+        self.m.storage.set_previous(backup.name)
+        self.m.current().rename(backup)
+        m=Manager(self.root/'state',self.root/'mirror',self.vendor,self.good)
+        self.assertEqual((m.current()/'sample').read_text(),'v1')
+        self.assertIsNone(m.previous())
     def test_symlink(self):
         def run(stage,run): (stage/'bad').symlink_to(self.vendor/'drweb32.key'); return 0
         self.m.runner=run; self.launch(); self.assertIsNone(self.m.current())

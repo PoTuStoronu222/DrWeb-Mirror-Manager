@@ -14,9 +14,7 @@ def main():
     expected = ('Basic '+base64.b64encode(('admin:'+password).encode()).decode()).encode()
     auth_lock = threading.Lock()
     csrf = secrets.token_urlsafe(32)
-    # Optional dedicated bind mount; never mount or browse the NAS root.
-    mounted = any(line.split()[4] == '/export' for line in Path('/proc/self/mountinfo').read_text().splitlines() if len(line.split()) > 4)
-    manager = Manager('/state','/mirror','/vendor', export_root='/export' if mounted else None)
+    manager = Manager('/state','/mirror','/vendor')
     threading.Thread(target=manager.scheduler, daemon=True).start()
     page = Path(__file__).with_name('index.html').read_text().replace('__CSRF__', csrf).encode()
     class Handler(BaseHTTPRequestHandler):
@@ -81,8 +79,6 @@ def main():
                 if self.path == '/api/update':
                     if not manager.start(): return self.reply(409,{'error':'Обновление уже выполняется'})
                 elif self.path == '/api/rollback': manager.rollback()
-                elif self.path == '/api/export/settings': manager.export_settings(body['enabled'])
-                elif self.path == '/api/export/publish': manager.start_export()
                 elif self.path == '/api/config': manager.configure(body['enabled'],body['interval'],body.get('timeout',60))
                 else: return self.reply(404,{'error':'Not found'})
                 self.reply(200, manager.snapshot())

@@ -9,6 +9,8 @@ services:
     cap_drop: [ALL]
     security_opt: ['no-new-privileges:true']
     read_only: true
+    environment:
+      MIRROR_HOST_PATH: /mnt/POOL/drweb-mirror/mirror
     tmpfs:
       - /tmp:rw,nosuid,nodev,size=256m,mode=1777
     ports:

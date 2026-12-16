@@ -57,6 +57,8 @@ assert key(b'fixture-first')['ready']
 s=run(0)
 assert s['result']=='ok' and s['files']==1 and s['license_status']=='accepted',s
 file(b'fixture-first')
+subprocess.run(['docker','exec','smoke','test','-d','/mirror/base'],check=True)
+subprocess.run(['docker','exec','smoke','test','!','-L','/mirror/base'],check=True)
 key(b'fixture-second'); run(0); file(b'fixture-second')
 key(b'fixture-fail'); s=run(9); assert s['result']=='error',s
 file(b'fixture-second')
