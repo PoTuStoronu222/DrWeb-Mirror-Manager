@@ -83,7 +83,7 @@ jobs:
           "${compose[@]}" down
           "${compose[@]}" up -d --no-build
           for i in {1..30}; do
-            if curl -fsS -u admin:fixture-new-password-2026 http://127.0.0.1:18095/api/status > simple-status.json; then break; fi
+            if curl -fsS -u admin:admin http://127.0.0.1:18095/api/status > simple-status.json; then break; fi
             sleep 1
           done
           python -c 'import json; d=json.load(open("simple-status.json")); assert d["ready"] and d["published"]'

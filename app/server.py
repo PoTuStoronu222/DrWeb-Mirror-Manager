@@ -15,15 +15,15 @@ def main():
         # Optional first-boot credential supplied by the administrator in YAML.
         # An existing credential always wins; never reset it on redeploy.
         initial = os.environ.get('INITIAL_ADMIN_PASSWORD') or secrets.token_urlsafe(24)
-        if not 8 <= len(initial) <= 128 or not initial.isascii() or any(ord(c) < 33 or ord(c) > 126 for c in initial):
-            raise RuntimeError('INITIAL_ADMIN_PASSWORD must be 8–128 printable ASCII characters without spaces')
+        if not 5 <= len(initial) <= 128 or not initial.isascii() or any(ord(c) < 33 or ord(c) > 126 for c in initial):
+            raise RuntimeError('INITIAL_ADMIN_PASSWORD must be 5–128 printable ASCII characters without spaces')
         fd = os.open(password_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
         with os.fdopen(fd, 'w') as out:
             out.write(initial+'\n'); out.flush(); os.fsync(out.fileno())
     if password_path.is_symlink() or not password_path.is_file():
         raise RuntimeError('invalid admin-password path')
     password = password_path.read_text().strip()
-    if len(password) < 8: raise RuntimeError('admin-password must contain at least 8 characters')
+    if len(password) < 5: raise RuntimeError('admin-password must contain at least 5 characters')
     expected = ('Basic '+base64.b64encode(('admin:'+password).encode()).decode()).encode()
     auth_lock = threading.Lock()
     csrf = secrets.token_urlsafe(32)
@@ -75,8 +75,8 @@ def main():
                 body=json.loads(self.rfile.read(size) or b'{}')
                 if self.path == '/api/password':
                     new = body.get('password')
-                    if not isinstance(new, str) or not 8 <= len(new) <= 128 or not new.isascii() or any(ord(c) < 33 or ord(c) > 126 for c in new):
-                        raise ValueError('Пароль: 8–128 печатных ASCII-символов без пробелов')
+                    if not isinstance(new, str) or not 5 <= len(new) <= 128 or not new.isascii() or any(ord(c) < 33 or ord(c) > 126 for c in new):
+                        raise ValueError('Пароль: 5–128 печатных ASCII-символов без пробелов')
                     with auth_lock:
                         if not self.auth(): return
                         temp = None

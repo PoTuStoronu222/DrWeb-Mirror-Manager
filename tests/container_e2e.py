@@ -81,7 +81,7 @@ after=obj('/api/status')
 assert after['ready'] and after['published'] and after['enabled'] and after['next_run']==before['next_run'],after
 file(b'fixture-final')
 old_auth=auth
-new_password='fixture-new-password-2026'
+new_password='admin'
 assert obj('/api/password',{'password':new_password})['ok']
 request('/api/status',status=401)
 auth='Basic '+base64.b64encode(('admin:'+new_password).encode()).decode()
