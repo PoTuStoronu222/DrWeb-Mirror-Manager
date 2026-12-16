@@ -39,6 +39,18 @@ class ManagerTests(unittest.TestCase):
     def test_missing(self):
         (self.vendor/'drweb32.key').unlink()
         with self.assertRaises(ValueError): self.m.start()
+    def test_supported_key_names(self):
+        (self.vendor/'drweb32.key').unlink()
+        for name in ('agent.key','SL123456789.key'):
+            p=self.vendor/name; p.touch()
+            self.assertTrue(self.m.ready()); p.unlink()
+        self.assertFalse(self.m.ready())
+    def test_multiple_keys(self):
+        (self.vendor/'agent.key').touch()
+        self.assertFalse(self.m.ready())
+    def test_missing_license_reported(self):
+        self.m.configure(True,60); self.m.runner=lambda *_:13; self.launch()
+        self.assertFalse(self.m.snapshot()['enabled']); self.assertIsNone(self.m.current())
     def test_symlink(self):
         def run(stage,run): (stage/'bad').symlink_to(self.vendor/'drweb32.key'); return 0
         self.m.runner=run; self.launch(); self.assertIsNone(self.m.current())

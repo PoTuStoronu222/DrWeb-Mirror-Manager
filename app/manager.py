@@ -36,8 +36,18 @@ class Manager:
         p = self.state/name
         return json.loads(p.read_text()) if p.exists() else {}
 
+    def key_files(self):
+        return [p for p in self.vendor.iterdir()
+                if re.fullmatch(r'(?:drweb32|agent|SL[0-9]+)\.key', p.name, re.I)
+                and p.is_file() and not p.is_symlink()] if self.vendor.is_dir() else []
+
     def ready(self):
-        return all((self.vendor / n).is_file() for n in ('drwupsrv.exe', 'drwzones.xml', 'drweb32.key'))
+        try:
+            return len(self.key_files()) == 1 and all(
+                (self.vendor / n).is_file() and not (self.vendor / n).is_symlink()
+                for n in ('drwupsrv.exe', 'drwzones.xml'))
+        except OSError:
+            return False
 
     def current(self):
         p = self.mirror/'current'
@@ -62,7 +72,7 @@ class Manager:
     def start(self):
         with self.lock:
             if self.running: return False
-            if not self.ready(): raise ValueError('Нет обязательных файлов Dr.Web в каталоге vendor')
+            if not self.ready(): raise ValueError('Нужны drwupsrv.exe, drwzones.xml и ровно один действующий ключ в vendor')
             self.status.update(result='running', message='Выполняется обновление', last_attempt=now(), code=None, duration=None)
             save(self.state/'status.json', self.status)
             self.running = True
@@ -136,12 +146,18 @@ class Manager:
                 except OSError as exc:
                     try: (run_dir/'retention-warning.log').write_text(repr(exc))
                     except OSError: pass
-            elif code == 12:
-                message = 'Dr.Web: лицензия заблокирована (12). Расписание выключено.'
+            elif code in (12, 13):
+                reason = 'лицензия заблокирована' if code == 12 else 'лицензия не указана'
+                message = f'Dr.Web: {reason} ({code}). Расписание выключено.'
                 with self.lock:
                     self.config['enabled'] = False; save(self.state/'config.json', self.config)
             elif code == -100: message = 'Превышено время выполнения (60 мин).'
-            else: message = f'Загрузчик завершился с кодом {code}. Рабочее зеркало не изменено.'
+            else:
+                reasons = {4: 'Неверные параметры', 6: 'Требуется повторный запуск',
+                           7: 'Обновление уже выполняется', 8: 'Компоненты уже обновлены',
+                           9: 'Ошибка соединения с сервером', 10: 'Нет данных о ревизии',
+                           11: 'Пустой список зон', 16: 'Нет информации о лицензии'}
+                message = f'Dr.Web: {reasons.get(code, "Неизвестный результат")} ({code}). Рабочее зеркало не изменено.'
         except Exception as exc:
             if run_dir.is_dir():
                 try: (run_dir/'manager-error.log').write_text(repr(exc))

@@ -40,6 +40,22 @@ jobs:
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18095/api/status)" = 401
           test "$(curl -s -o /dev/null -w '%{http_code}' -u "admin:$password" -X POST http://127.0.0.1:18095/api/update)" = 403
           docker exec smoke wine --version
+          docker exec smoke sh -c 'mkdir -p /state/home && WINEPREFIX=/state/wine WINEARCH=win64 WINEDEBUG=-all timeout 120 xvfb-run -a wine cmd /c ver'
+      - name: Save tested image as fallback
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        run: |
+          docker tag drweb-mirror:test ghcr.io/potustoronu222/drweb-mirror-manager:alpha
+          docker save ghcr.io/potustoronu222/drweb-mirror-manager:alpha | gzip -1 > drweb-mirror-amd64.tar.gz
+          sha256sum drweb-mirror-amd64.tar.gz > drweb-mirror-amd64.tar.gz.sha256
+      - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        with:
+          name: drweb-mirror-amd64
+          path: |
+            drweb-mirror-amd64.tar.gz
+            drweb-mirror-amd64.tar.gz.sha256
+          retention-days: 7
+          compression-level: 0
       - name: Publish tested image
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         env:
