@@ -42,3 +42,7 @@
 Тесты: `PYTHONPATH=app python3 -m unittest discover -s tests -v`.
 
 Документация: [Dr.Web](https://support.drweb.ru/show_faq/?lng=ru&question=16711), [коды возврата](https://cdn-download.drweb.com/pub/drweb/windows/workstation/12.0/documentation/html/ss/en/appendixa_commandparams_returns_update.html), [TrueNAS](https://apps.truenas.com/managing-apps/installing-custom-apps/).
+
+## Сквозная проверка CI
+
+CI компилирует искусственный Windows-загрузчик из tests/fixture_updater.c и проверяет пустой контейнер, загрузку EXE/XML и ключа через API, реальный запуск Wine, обновление тестового зеркала, ошибку и отказ лицензии, откат, защиту HTTP и сохранение данных после перезапуска. Это не проверка настоящих серверов или лицензии Dr.Web. Официальная ротация журнала загрузчика — 3 файла по 10 МиБ; консольный журнал отдельно. Код 8 сам по себе не подтверждает принятие нового ключа.

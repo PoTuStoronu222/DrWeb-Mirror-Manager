@@ -21,6 +21,11 @@ jobs:
         with:
           python-version: '3.12'
       - run: PYTHONPATH=app python -m unittest discover -s tests -v
+      - name: Compile synthetic Windows updater
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64
+          x86_64-w64-mingw32-gcc -O2 -o fixture.exe tests/fixture_updater.c
       - run: docker build --platform linux/amd64 -t drweb-mirror:test .
       - name: Smoke test container
         shell: bash
@@ -30,7 +35,7 @@ jobs:
           password=$(python -c 'import secrets; print(secrets.token_urlsafe(32))')
           printf '%s\n' "$password" > smoke/state/admin-password
           sudo chown -R 10001:10001 smoke
-          docker run -d --name smoke --init --cap-drop ALL --security-opt no-new-privileges -p 127.0.0.1:18095:8095 -v "$PWD/smoke/state:/state" -v "$PWD/smoke/mirror:/mirror" -v "$PWD/smoke/vendor:/vendor:ro" drweb-mirror:test
+          docker run -d --name smoke --init --cap-drop ALL --security-opt no-new-privileges -p 127.0.0.1:18095:8095 -p 127.0.0.1:18096:8096 -v "$PWD/smoke/state:/state" -v "$PWD/smoke/mirror:/mirror" -v "$PWD/smoke/vendor:/vendor:ro" drweb-mirror:test
           trap 'docker logs smoke; docker rm -f smoke' EXIT
           for i in {1..30}; do
             if curl -fsS -u "admin:$password" http://127.0.0.1:18095/api/status > status.json; then break; fi
@@ -48,6 +53,7 @@ jobs:
           test "$(curl -s -o /dev/null -w '%{http_code}' -u "admin:$password" -H "X-CSRF-Token: $csrf" -H 'X-Key-Name: ../agent.key' -H 'Content-Type: application/octet-stream' --data-binary @fixture.key http://127.0.0.1:18095/api/license)" = 400
           docker exec smoke wine --version
           docker exec smoke sh -c 'mkdir -p /state/home && WINEPREFIX=/state/wine WINEARCH=win64 WINEDEBUG=-all timeout 120 xvfb-run -a wine cmd /c ver'
+          SMOKE_PASSWORD="$password" python tests/container_e2e.py
       - name: Save tested image as fallback
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         run: |

@@ -1,9 +1,10 @@
-import base64, fcntl, hmac, json, secrets, threading
+import base64, fcntl, hmac, json, os, secrets, threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from manager import Manager, MAX_KEY, MAX_EXE, MAX_XML
 
 def main():
+    os.umask(0o077)
     lock = open('/state/manager.lock', 'a')
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     password = Path('/state/admin-password').read_text().strip()

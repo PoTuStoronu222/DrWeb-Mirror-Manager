@@ -100,6 +100,8 @@ class Manager:
                         out.write(data); out.flush(); os.fsync(out.fileno())
                 self.config['enabled'] = False
                 self.schedule_next()
+                self.status['license_status'] = 'unchecked'
+                save(self.state/'status.json', self.status)
                 pointer.symlink_to(ident)
                 os.replace(pointer, self.engines/'current')
             except Exception:
@@ -165,6 +167,10 @@ class Manager:
                 fd = os.open(target/name, os.O_WRONLY|os.O_CREAT|os.O_EXCL, 0o600)
                 with os.fdopen(fd, 'wb') as out:
                     out.write(data); out.flush(); os.fsync(out.fileno())
+                self.config['enabled'] = False
+                self.schedule_next()
+                self.status['license_status'] = 'unchecked'
+                save(self.state/'status.json', self.status)
                 pointer.symlink_to(ident)
                 os.replace(pointer, self.licenses/'current')
             except Exception:
@@ -257,7 +263,7 @@ class Manager:
 
     def command(self, stage, run_dir):
         def win(p): return 'Z:' + str(p.absolute()).replace('/', '\\')
-        return ['xvfb-run','-a','wine',win(self.engine_directory()/'drwupsrv.exe'),'-c','download','-s','90', '--zones='+win(self.engine_directory()/'drwzones.xml'),'-r',win(stage),'--key-dir='+win(self.key_directory()),'--data-dir='+win(run_dir/'data'),'-l','--log-dir='+win(run_dir/'logs'),'--verbosity','info']
+        return ['xvfb-run','-a','wine',win(self.engine_directory()/'drwupsrv.exe'),'-c','download','-s','90', '--zones='+win(self.engine_directory()/'drwzones.xml'),'-r',win(stage),'--key-dir='+win(self.key_directory()),'--data-dir='+win(run_dir/'data'),'-l','--log-dir='+win(run_dir/'logs'),'--verbosity','info','--rotate','3,10m']
 
     def run_vendor(self, stage, run_dir):
         env = dict(os.environ, WINEPREFIX=str(self.state/'wine'), WINEDEBUG='-all', HOME=str(self.state/'home'), WINEARCH='win64')
@@ -353,7 +359,7 @@ class Manager:
                 self.status.update(result=result, message=message, code=code, duration=round(time.monotonic()-start))
                 if success:
                     self.status['last_success'] = success
-                    self.status['license_status'] = 'accepted'
+                    if code == 0: self.status['license_status'] = 'accepted'
                 elif code in (12, 13): self.status['license_status'] = 'rejected'
                 self.running = False
                 self.schedule_next()
