@@ -64,12 +64,13 @@ jobs:
         run: |
           set -euo pipefail
           root=$(sudo mktemp -d /mnt/drweb-simple.XXXXXXXX)
-          sudo install -d -m 0700 -o 10001 -g 10001 "$root/Dr.Web Update Mirror"
+          sudo install -d -m 0700 -o 10001 -g 10001 "$root/Antivirus Bases"
           password=$(python -c 'import secrets; print(secrets.token_urlsafe(24))')
-          sed -e "s|/mnt/POOL/Office/Dr.Web Update Mirror|$root/Dr.Web Update Mirror|g" -e 's|ghcr.io/potustoronu222/drweb-mirror-manager:alpha|drweb-mirror:test|' -e 's|pull_policy: always|pull_policy: never|' -e '/^  manager:$/a\    container_name: smoke' -e "s|INITIAL_ADMIN_PASSWORD: \"\"|INITIAL_ADMIN_PASSWORD: \"$password\"|" truenas-simple.yaml > simple-compose.yaml
+          sed -e "s|/mnt/YOUR_POOL/Your Mirror Folder|$root/Antivirus Bases|g" -e 's|ghcr.io/potustoronu222/drweb-mirror-manager:alpha|drweb-mirror:test|' -e 's|pull_policy: always|pull_policy: never|' -e '/^  manager:$/a\    container_name: smoke' -e "s|INITIAL_ADMIN_PASSWORD: \"\"|INITIAL_ADMIN_PASSWORD: \"$password\"|" truenas-simple.yaml > simple-compose.yaml
           compose=(docker compose -p drweb-simple-ci -f simple-compose.yaml)
           "${compose[@]}" config -q
           test "$("${compose[@]}" config --services)" = manager
+          "${compose[@]}" config --format json | MIRROR_TEST_PATH="$root/Antivirus Bases" python -c 'import json,os,sys; s=json.load(sys.stdin)["services"]["manager"]; p=os.environ["MIRROR_TEST_PATH"]; assert s["environment"]["MIRROR_HOST_PATH"]==p; assert any(v["target"]=="/mirror" and v["source"]==p for v in s["volumes"])'
           trap '"${compose[@]}" down -v' EXIT
           "${compose[@]}" up -d --no-build
           for i in {1..30}; do
@@ -87,8 +88,8 @@ jobs:
           done
           python -c 'import json; d=json.load(open("simple-status.json")); assert d["ready"] and d["published"]'
           "${compose[@]}" down -v
-          sudo test -f "$root/Dr.Web Update Mirror/base/fixture.vdb"
-          sudo grep -Fx fixture-final "$root/Dr.Web Update Mirror/base/fixture.vdb"
+          sudo test -f "$root/Antivirus Bases/base/fixture.vdb"
+          sudo grep -Fx fixture-final "$root/Antivirus Bases/base/fixture.vdb"
       - name: Save tested image as fallback
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         run: |
