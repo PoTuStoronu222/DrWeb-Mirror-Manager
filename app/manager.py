@@ -4,6 +4,8 @@ import json, os, re, shutil, signal, subprocess, threading, time, uuid
 KEY_NAME = re.compile(r'(?:drweb32|agent|SL[0-9]{1,30})\.key', re.I)
 GEN_NAME = re.compile(r'\d{8}T\d{6}-[0-9a-f]{8}')
 MAX_KEY = 1024 * 1024
+MAX_EXE = 32 * 1024 * 1024
+MAX_XML = 2 * 1024 * 1024
 RESERVE = 512 * 1024 * 1024
 from pathlib import Path
 from datetime import datetime, timezone
@@ -30,6 +32,8 @@ class Manager:
         self.runner = runner or self.run_vendor
         self.licenses = self.state/'license'
         self.licenses.mkdir(mode=0o700, exist_ok=True)
+        self.engines = self.state/'engine'
+        self.engines.mkdir(mode=0o700, exist_ok=True)
         self.config = {'enabled': False, 'interval': 30, 'timeout': 60}
         self.config.update(self.read('config.json'))
         self.status = {'result': 'never', 'last_success': None, 'last_attempt': None, 'code': None, 'message': 'Ещё не запускалось', 'duration': None}
@@ -53,6 +57,82 @@ class Manager:
     def read(self, name):
         p = self.state/name
         return json.loads(p.read_text()) if p.exists() else {}
+
+    def engine_directory(self):
+        active = self.engines/'current'
+        if active.is_symlink():
+            target = active.resolve(strict=True)
+            if target.parent != self.engines.resolve() or not re.fullmatch(r'[0-9a-f]{32}', target.name) or not target.is_dir():
+                raise RuntimeError('invalid engine directory')
+            return target
+        if active.exists(): raise RuntimeError('invalid engine pointer')
+        return self.vendor
+
+    def engine_ready(self):
+        try:
+            root = self.engine_directory()
+            return all((root/n).is_file() and not (root/n).is_symlink() for n in ('drwupsrv.exe','drwzones.xml'))
+        except (OSError, RuntimeError): return False
+
+    def upload_engine(self, exe, xml):
+        # Format checks only. The administrator must verify the official Authenticode signature on Windows.
+        import struct
+        import xml.etree.ElementTree as ET
+        if not 64 <= len(exe) <= MAX_EXE or exe[:2] != b'MZ':
+            raise ValueError('Нужен оригинальный drwupsrv.exe x64 (до 32 МиБ)')
+        off = struct.unpack_from('<I', exe, 60)[0]
+        if off + 6 > len(exe) or exe[off:off+4] != b'PE\x00\x00' or exe[off+4:off+6] != b'd\x86':
+            raise ValueError('Загрузчик должен быть Windows x64')
+        if not 1 <= len(xml) <= MAX_XML:
+            raise ValueError('Нужен drwzones.xml до 2 МиБ')
+        try: ET.fromstring(xml)
+        except ET.ParseError: raise ValueError('Некорректный XML') from None
+        with self.lock:
+            if self.running: raise ValueError('Дождитесь окончания обновления')
+            ident = uuid.uuid4().hex
+            target = self.engines/ident
+            pointer = self.engines/('.current-'+ident)
+            target.mkdir(mode=0o700)
+            try:
+                for name, data in (('drwupsrv.exe', exe), ('drwzones.xml', xml)):
+                    fd = os.open(target/name, os.O_WRONLY|os.O_CREAT|os.O_EXCL, 0o600)
+                    with os.fdopen(fd, 'wb') as out:
+                        out.write(data); out.flush(); os.fsync(out.fileno())
+                self.config['enabled'] = False
+                self.schedule_next()
+                pointer.symlink_to(ident)
+                os.replace(pointer, self.engines/'current')
+            except Exception:
+                pointer.unlink(missing_ok=True)
+                shutil.rmtree(target, ignore_errors=True)
+                raise
+            self.status.update(license_status='unchecked', message='Файлы Dr.Web сохранены. Выполните проверочное обновление.')
+            save(self.state/'status.json', self.status)
+            for path in self.engines.iterdir():
+                if path != target and re.fullmatch(r'[0-9a-f]{32}', path.name) and path.is_dir() and not path.is_symlink():
+                    shutil.rmtree(path, ignore_errors=True)
+
+    def previous(self):
+        current = self.current()
+        candidates = sorted((p for p in self.generations.iterdir() if p != current and GEN_NAME.fullmatch(p.name) and p.is_dir() and not p.is_symlink()), reverse=True)
+        return candidates[0] if current and candidates else None
+
+    def rollback(self):
+        with self.lock:
+            if self.running: raise ValueError('Дождитесь окончания обновления')
+            previous = self.previous()
+            if previous is None: raise ValueError('Нет предыдущего поколения')
+            self.validate(previous)
+            stats = self.measure(previous)
+            self.config['enabled'] = False
+            self.schedule_next()
+            link = self.mirror/('.current-'+previous.name)
+            link.unlink(missing_ok=True)
+            link.symlink_to(Path('generations')/previous.name)
+            os.replace(link, self.mirror/'current')
+            self.stats = stats
+            self.status.update(result='rollback', message='Восстановлено другое сохранённое поколение. Расписание выключено.', code=None, last_success=None)
+            save(self.state/'status.json', self.status)
 
     def key_directory(self):
         active = self.licenses/'current'
@@ -121,9 +201,7 @@ class Manager:
 
     def ready(self):
         try:
-            return len(self.key_files()) == 1 and all(
-                (self.vendor / n).is_file() and not (self.vendor / n).is_symlink()
-                for n in ('drwupsrv.exe', 'drwzones.xml'))
+            return len(self.key_files()) == 1 and self.engine_ready()
         except (OSError, RuntimeError):
             return False
 
@@ -141,7 +219,7 @@ class Manager:
             try: key_present = len(self.key_files()) == 1
             except (OSError, RuntimeError): key_present = False
             return {**self.status, **self.config, **self.stats, 'free_bytes': shutil.disk_usage(self.mirror).free,
-                    'license_present': key_present, 'license_status': self.status.get('license_status', 'unchecked') if key_present else 'missing',
+                    'engine_ready': self.engine_ready(), 'rollback_available': self.previous() is not None, 'license_present': key_present, 'license_status': self.status.get('license_status', 'unchecked') if key_present else 'missing',
                     'running': self.running, 'ready': self.ready(), 'next_run': datetime.fromtimestamp(self.next_run, timezone.utc).isoformat(timespec='seconds') if self.config['enabled'] else None, 'published': (self.mirror/'current').is_symlink()}
 
     def configure(self, enabled, interval, timeout=60):
@@ -155,7 +233,7 @@ class Manager:
     def start(self):
         with self.lock:
             if self.running: return False
-            if not self.ready(): raise ValueError('Нужны drwupsrv.exe, drwzones.xml и ровно один действующий ключ в vendor')
+            if not self.ready(): raise ValueError('Загрузите оригинальные файлы Dr.Web и один действующий ключ')
             if shutil.disk_usage(self.mirror).free < self.stats['bytes'] + RESERVE: raise ValueError('Недостаточно места для временного зеркала')
             self.status.update(result='running', message='Выполняется обновление', last_attempt=now(), code=None, duration=None)
             save(self.state/'status.json', self.status)
@@ -176,7 +254,7 @@ class Manager:
 
     def command(self, stage, run_dir):
         def win(p): return 'Z:' + str(p.absolute()).replace('/', '\\')
-        return ['xvfb-run','-a','wine',win(self.vendor/'drwupsrv.exe'),'-c','download','-s','90', '--zones='+win(self.vendor/'drwzones.xml'),'-r',win(stage),'--key-dir='+win(self.key_directory()),'--data-dir='+win(run_dir/'data'),'-l','--log-dir='+win(run_dir/'logs'),'--verbosity','info']
+        return ['xvfb-run','-a','wine',win(self.engine_directory()/'drwupsrv.exe'),'-c','download','-s','90', '--zones='+win(self.engine_directory()/'drwzones.xml'),'-r',win(stage),'--key-dir='+win(self.key_directory()),'--data-dir='+win(run_dir/'data'),'-l','--log-dir='+win(run_dir/'logs'),'--verbosity','info']
 
     def run_vendor(self, stage, run_dir):
         env = dict(os.environ, WINEPREFIX=str(self.state/'wine'), WINEDEBUG='-all', HOME=str(self.state/'home'), WINEARCH='win64')
@@ -234,8 +312,9 @@ class Manager:
                 stage.rename(final)
                 link = self.mirror/('.current-'+ident)
                 link.symlink_to(Path('generations')/ident)
-                os.replace(link, self.mirror/'current')
-                self.stats = stats
+                with self.lock:
+                    os.replace(link, self.mirror/'current')
+                    self.stats = stats
                 result, message, success = 'ok', f'Загрузчик завершился без ошибок. Файлов: {count}.', now()
                 try:
                     for p in self.generations.iterdir():

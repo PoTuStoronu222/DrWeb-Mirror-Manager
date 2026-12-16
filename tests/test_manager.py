@@ -96,6 +96,27 @@ class ManagerTests(unittest.TestCase):
         self.m.configure(True,30,120)
         m=Manager(self.root/'state',self.root/'mirror',self.vendor,self.good)
         self.assertEqual(m.next_run,self.m.next_run); self.assertEqual(m.config['timeout'],120)
+    def test_engine_upload(self):
+        import struct
+        exe=bytearray(128); exe[:2]=b'MZ'; struct.pack_into('<I',exe,60,64); exe[64:70]=b'PE\x00\x00d\x86'
+        self.m.configure(True,30)
+        self.m.upload_engine(bytes(exe),b'<zones/>')
+        self.assertTrue(self.m.ready()); self.assertFalse(self.m.snapshot()['enabled'])
+        self.assertIn('engine',self.m.command(self.root/'mirror',self.root/'state')[3])
+        old=self.m.engine_directory()
+        with self.assertRaises(ValueError): self.m.upload_engine(b'bad',b'<zones/>')
+        self.assertEqual(self.m.engine_directory(),old)
+        self.assertEqual(Manager(self.root/'state',self.root/'mirror',self.vendor,self.good).engine_directory(),old)
+    def test_rollback(self):
+        self.launch(); first=self.m.current()
+        def second(stage,run): (stage/'sample').write_text('v2'); return 0
+        self.m.runner=second; self.launch()
+        self.m.configure(True,30)
+        self.m.rollback()
+        self.assertEqual(self.m.current(),first)
+        self.assertFalse(self.m.snapshot()['enabled'])
+        self.assertEqual(self.m.snapshot()['result'],'rollback')
+        self.assertIsNone(self.m.snapshot()['last_success'])
     def test_symlink(self):
         def run(stage,run): (stage/'bad').symlink_to(self.vendor/'drweb32.key'); return 0
         self.m.runner=run; self.launch(); self.assertIsNone(self.m.current())

@@ -1,7 +1,7 @@
 import base64, fcntl, hmac, json, secrets, threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from manager import Manager, MAX_KEY
+from manager import Manager, MAX_KEY, MAX_EXE, MAX_XML
 
 def main():
     lock = open('/state/manager.lock', 'a')
@@ -37,6 +37,14 @@ def main():
             if not hmac.compare_digest(self.headers.get('X-CSRF-Token',''), csrf): return self.reply(403,{'error':'Reload the page'})
             try:
                 size=int(self.headers.get('Content-Length','0'))
+                if self.path == '/api/engine':
+                    exe_size = int(self.headers.get('X-Exe-Size','0'))
+                    if self.headers.get('Content-Type') != 'application/octet-stream' or not 64 <= exe_size <= MAX_EXE or not 1 <= size-exe_size <= MAX_XML:
+                        raise ValueError('Выберите оригинальные EXE и XML допустимого размера')
+                    data = self.rfile.read(size)
+                    if len(data) != size: raise ValueError('Загрузка прервана')
+                    manager.upload_engine(data[:exe_size], data[exe_size:])
+                    return self.reply(200, manager.snapshot())
                 if self.path == '/api/license':
                     if self.headers.get('Content-Type') != 'application/octet-stream' or not 1 <= size <= MAX_KEY:
                         raise ValueError('Файл ключа должен быть размером до 1 МБ')
@@ -48,6 +56,7 @@ def main():
                 body=json.loads(self.rfile.read(size) or b'{}')
                 if self.path == '/api/update':
                     if not manager.start(): return self.reply(409,{'error':'Обновление уже выполняется'})
+                elif self.path == '/api/rollback': manager.rollback()
                 elif self.path == '/api/config': manager.configure(body['enabled'],body['interval'],body.get('timeout',60))
                 else: return self.reply(404,{'error':'Not found'})
                 self.reply(200, manager.snapshot())
