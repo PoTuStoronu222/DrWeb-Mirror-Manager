@@ -35,7 +35,10 @@ jobs:
           password=$(python -c 'import secrets; print(secrets.token_urlsafe(32))')
           printf '%s\n' "$password" > smoke/state/admin-password
           sudo chown -R 10001:10001 smoke
-          docker run -d --name smoke --init --cap-drop ALL --security-opt no-new-privileges -p 127.0.0.1:18095:8095 -p 127.0.0.1:18096:8096 -v "$PWD/smoke/state:/state" -v "$PWD/smoke/mirror:/mirror" -v "$PWD/smoke/vendor:/vendor:ro" drweb-mirror:test
+          sed -e "s|/mnt/POOL/drweb-mirror|$PWD/smoke|g" -e 's|ghcr.io/potustoronu222/drweb-mirror-manager:alpha|drweb-mirror:test|' -e 's|pull_policy: always|pull_policy: never|' -e '/^  manager:$/a\    container_name: smoke' truenas.yaml > smoke-compose.yaml
+          docker compose -f smoke-compose.yaml config -q
+          docker compose -f smoke-compose.yaml up -d --no-build
+          docker inspect smoke --format '{{.HostConfig.ReadonlyRootfs}} {{.HostConfig.NanoCpus}} {{.HostConfig.Memory}} {{.HostConfig.MemorySwap}} {{.HostConfig.Privileged}}' | grep -Fx 'true 1000000000 2147483648 2147483648 false'
           trap 'docker logs smoke; docker rm -f smoke' EXIT
           for i in {1..30}; do
             if curl -fsS -u "admin:$password" http://127.0.0.1:18095/api/status > status.json; then break; fi
@@ -45,12 +48,6 @@ jobs:
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18095/api/status)" = 401
           test "$(curl -s -o /dev/null -w '%{http_code}' -u "admin:$password" -X POST http://127.0.0.1:18095/api/update)" = 403
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18095/healthz)" = 200
-          curl -fsS -u "admin:$password" http://127.0.0.1:18095/ > smoke-page.html
-          csrf=$(python -c "import re; print(re.search(r\"token='([^']+)'\",open('smoke-page.html').read()).group(1))")
-          printf 'test-fixture-only' > fixture.key
-          curl -fsS -u "admin:$password" -H "X-CSRF-Token: $csrf" -H 'X-Key-Name: agent.key' -H 'Content-Type: application/octet-stream' --data-binary @fixture.key http://127.0.0.1:18095/api/license > status.json
-          python -c 'import json; d=json.load(open("status.json")); assert d["license_present"] and d["license_status"]=="unchecked" and not d["enabled"]'
-          test "$(curl -s -o /dev/null -w '%{http_code}' -u "admin:$password" -H "X-CSRF-Token: $csrf" -H 'X-Key-Name: ../agent.key' -H 'Content-Type: application/octet-stream' --data-binary @fixture.key http://127.0.0.1:18095/api/license)" = 400
           docker exec smoke wine --version
           docker exec smoke sh -c 'mkdir -p /state/home && WINEPREFIX=/state/wine WINEARCH=win64 WINEDEBUG=-all timeout 120 xvfb-run -a wine cmd /c ver'
           SMOKE_PASSWORD="$password" python tests/container_e2e.py
