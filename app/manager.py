@@ -323,6 +323,16 @@ class Manager:
         if not count: raise RuntimeError('empty mirror')
         return count
 
+    def clone_base(self, old, stage):
+        # Do not restore source ACLs, owners, modes or xattrs on an NFSv4/SMB dataset.
+        # New files inherit destination permissions; keep timestamps for incremental updates.
+        self.validate(old)
+        subprocess.run(['cp','-R','-P','--reflink=auto','--no-preserve=mode,ownership,xattr',
+                        '--preserve=timestamps',str(old)+'/.',str(stage)],
+                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                       text=True, errors='replace')
+        self.validate(stage)
+
     def update(self):
         start = time.monotonic()
         ident = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S')+'-'+uuid.uuid4().hex[:8]
@@ -335,7 +345,7 @@ class Manager:
             old = self.current()
             if old:
                 self.set_phase('copy')
-                subprocess.run(['cp','-a','--reflink=auto',str(old)+'/.',str(stage)], check=True)
+                self.clone_base(old, stage)
             self.set_phase('download')
             code = self.runner(stage, run_dir)
             if code == 6:
@@ -376,8 +386,22 @@ class Manager:
                            11: 'Пустой список зон', 16: 'Нет информации о лицензии'}
                 message = f'Dr.Web: {reasons.get(code, "Неизвестный результат")} ({code}). Рабочее зеркало не изменено.'
         except Exception as exc:
+            with self.lock:
+                phase = self.phase
+                self.config['enabled'] = False
+            descriptions = {'prepare':'Не удалось подготовить временное зеркало',
+                            'copy':'Не удалось скопировать рабочие базы: проверьте ACL и свободное место',
+                            'download':'Не удалось запустить загрузчик Dr.Web',
+                            'retry':'Не удалось повторно запустить загрузчик Dr.Web',
+                            'validate':'Не пройдена проверка файлов зеркала',
+                            'publish':'Не удалось опубликовать зеркало: проверьте хранилище'}
+            message = descriptions.get(phase, 'Внутренняя ошибка менеджера') + '. Расписание приостановлено; см. закрытый журнал.'
             if run_dir.is_dir():
-                try: (run_dir/'manager-error.log').write_text(repr(exc))
+                try:
+                    detail = repr(exc)
+                    if isinstance(exc, subprocess.CalledProcessError) and exc.stderr:
+                        detail += '\n' + str(exc.stderr)[-16384:]
+                    (run_dir/'manager-error.log').write_text(detail)
                 except OSError: pass
         finally:
             self.set_phase('cleanup')

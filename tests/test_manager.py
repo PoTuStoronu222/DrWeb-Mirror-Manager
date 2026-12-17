@@ -25,6 +25,31 @@ class ManagerTests(unittest.TestCase):
         self.launch(); old=self.m.current()
         def good(stage,run): self.assertEqual((stage/'sample').read_text(),'v1'); (stage/'sample').write_text('v2'); return 0
         self.m.runner=good; self.launch(); self.assertEqual(self.m.current(),old); self.assertEqual((self.m.previous()/'sample').read_text(),'v1'); self.assertEqual((old/'sample').read_text(),'v2')
+    def test_clone_does_not_restore_source_modes(self):
+        import os
+        self.launch(); source=self.m.current()/'sample'
+        source.chmod(0o400); os.utime(source,(1700000000,1700000000))
+        def update(stage,run):
+            p=stage/'sample'
+            self.assertEqual(p.stat().st_mtime,1700000000)
+            self.assertTrue(p.stat().st_mode & 0o200)
+            p.write_text('v2'); return 0
+        self.m.runner=update; self.launch()
+        self.assertEqual(self.m.snapshot()['result'],'ok')
+        self.assertEqual((self.m.current()/'sample').read_text(),'v2')
+        self.assertEqual((self.m.previous()/'sample').read_text(),'v1')
+    def test_copy_failure_pauses_and_keeps_stderr(self):
+        from unittest.mock import patch
+        import subprocess
+        self.launch(); self.m.configure(True,30)
+        with patch.object(self.m,'clone_base',side_effect=subprocess.CalledProcessError(1,['cp'],stderr='Permission denied: test fixture')):
+            self.launch()
+        s=self.m.snapshot()
+        self.assertEqual(s['result'],'error'); self.assertFalse(s['enabled'])
+        self.assertIsNone(s['code']); self.assertIn('скопировать',s['message'])
+        self.assertEqual((self.m.current()/'sample').read_text(),'v1')
+        logs=list((self.m.state/'runs').glob('*/manager-error.log'))
+        self.assertEqual(len(logs),1); self.assertIn('Permission denied: test fixture',logs[0].read_text())
     def test_blocked(self):
         self.m.configure(True,60); self.m.runner=lambda *_:12; self.launch(); self.assertFalse(self.m.snapshot()['enabled']); self.assertIsNone(self.m.current())
     def test_empty(self):
