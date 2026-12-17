@@ -1,5 +1,5 @@
 """Dr.Web mirror manager: isolated generations, one updater at a time."""
-import json, os, re, shutil, signal, subprocess, threading, time, uuid
+import json, os, re, shutil, signal, stat, subprocess, threading, time, uuid
 
 KEY_NAME = re.compile(r'(?:drweb32|agent|SL[0-9]{1,30})\.key', re.I)
 GEN_NAME = re.compile(r'\d{8}T\d{6}-[0-9a-f]{8}')
@@ -324,13 +324,61 @@ class Manager:
         return count
 
     def clone_base(self, old, stage):
-        # Do not restore source ACLs, owners, modes or xattrs on an NFSv4/SMB dataset.
-        # New files inherit destination permissions; keep timestamps for incremental updates.
+        """Copy bytes and timestamps only, without chmod/chown/ACL/xattr restoration."""
+        # GNU cp may still call chmod even with --no-preserve=mode.
+        # Directory-relative opens also prevent following unexpected symlinks.
+        dir_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+        file_flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+
+        def copy_tree(src_fd, dst_fd):
+            directory_stat = os.fstat(src_fd)
+            with os.scandir(src_fd) as entries:
+                for entry in entries:
+                    name = entry.name
+                    info = entry.stat(follow_symlinks=False)
+                    if stat.S_ISDIR(info.st_mode):
+                        child_src = os.open(name, dir_flags, dir_fd=src_fd)
+                        try:
+                            os.mkdir(name, dir_fd=dst_fd)
+                            child_dst = os.open(name, dir_flags, dir_fd=dst_fd)
+                            try:
+                                copy_tree(child_src, child_dst)
+                            finally:
+                                os.close(child_dst)
+                        finally:
+                            os.close(child_src)
+                    elif stat.S_ISREG(info.st_mode) and not name.lower().endswith('.key'):
+                        source = os.open(name, file_flags, dir_fd=src_fd)
+                        with os.fdopen(source, 'rb') as inp:
+                            before = os.fstat(inp.fileno())
+                            if not stat.S_ISREG(before.st_mode):
+                                raise RuntimeError('unsupported file in mirror')
+                            target = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                                             0o666, dir_fd=dst_fd)
+                            with os.fdopen(target, 'wb') as out:
+                                shutil.copyfileobj(inp, out, length=1024*1024)
+                                out.flush()
+                                after = os.fstat(inp.fileno())
+                                if (before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (
+                                        after.st_size, after.st_mtime_ns, after.st_ctime_ns):
+                                    raise RuntimeError('source mirror changed during copying')
+                                if os.fstat(out.fileno()).st_size != before.st_size:
+                                    raise RuntimeError('incomplete mirror copy')
+                                os.utime(out.fileno(), ns=(before.st_atime_ns, before.st_mtime_ns))
+                    else:
+                        raise RuntimeError('unsupported file or key in mirror')
+            os.utime(dst_fd, ns=(directory_stat.st_atime_ns, directory_stat.st_mtime_ns))
+
         self.validate(old)
-        subprocess.run(['cp','-R','-P','--reflink=auto','--no-preserve=mode,ownership,xattr',
-                        '--preserve=timestamps',str(old)+'/.',str(stage)],
-                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-                       text=True, errors='replace')
+        src_fd = os.open(old, dir_flags)
+        try:
+            dst_fd = os.open(stage, dir_flags)
+            try:
+                copy_tree(src_fd, dst_fd)
+            finally:
+                os.close(dst_fd)
+        finally:
+            os.close(src_fd)
         self.validate(stage)
 
     def update(self):

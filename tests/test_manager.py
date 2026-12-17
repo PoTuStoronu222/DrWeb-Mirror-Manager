@@ -38,6 +38,39 @@ class ManagerTests(unittest.TestCase):
         self.assertEqual(self.m.snapshot()['result'],'ok')
         self.assertEqual((self.m.current()/'sample').read_text(),'v2')
         self.assertEqual((self.m.previous()/'sample').read_text(),'v1')
+    def test_clone_under_forbidden_permission_changes(self):
+        import os
+        from contextlib import ExitStack
+        from unittest.mock import patch
+        self.launch()
+        old=self.m.current()
+        nested=old/'90'/'nested'
+        nested.mkdir(parents=True)
+        (nested/'db.vdb').write_bytes(b'\x00\x01data')
+        (nested/'empty').touch()
+        os.utime(nested/'db.vdb',ns=(1700000000000000123,1700000000000000123))
+        os.utime(nested,ns=(1700000000000000456,1700000000000000456))
+        stage=self.m.generations/'.20261217T090000-12345678'
+        stage.mkdir()
+        with ExitStack() as stack:
+            for name in ('os.chmod','os.fchmod','os.chown','os.fchown','os.setxattr',
+                         'shutil.copystat','shutil.copymode','subprocess.run'):
+                stack.enter_context(patch(name,side_effect=PermissionError('metadata changes forbidden')))
+            self.m.clone_base(old,stage)
+        self.assertEqual((stage/'sample').read_bytes(),(old/'sample').read_bytes())
+        self.assertEqual((stage/'90/nested/db.vdb').read_bytes(),b'\x00\x01data')
+        self.assertEqual((stage/'90/nested/empty').stat().st_size,0)
+        self.assertEqual((stage/'90/nested/db.vdb').stat().st_mtime_ns,1700000000000000123)
+        self.assertEqual((stage/'90/nested').stat().st_mtime_ns,1700000000000000456)
+    def test_clone_rejects_symlink_without_modifying_old(self):
+        self.launch()
+        old=self.m.current()
+        (old/'link').symlink_to(self.vendor/'drweb32.key')
+        stage=self.m.generations/'.20261217T090000-12345678'
+        stage.mkdir()
+        with self.assertRaises(RuntimeError): self.m.clone_base(old,stage)
+        self.assertTrue((old/'link').is_symlink())
+        self.assertEqual(list(stage.iterdir()),[])
     def test_copy_failure_pauses_and_keeps_stderr(self):
         from unittest.mock import patch
         import subprocess
